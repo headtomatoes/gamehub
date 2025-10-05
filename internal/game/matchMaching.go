@@ -52,7 +52,9 @@ func (m *Matchmaker) startGame(user1, user2 *user.User) {
 	// Create a new game instance from your game package
 	newGame := NewGame()
 	newGame.AddPlayer(user1.Name) // user 1 is 'x'
+	fmt.Printf("Game '%s' is now playing!\n", user1.Name)
 	newGame.AddPlayer(user2.Name) // user 2 is 'o'
+	fmt.Printf("Game '%s' is now playing!\n", user2.Name)
 
 	// In a real app, generate a unique ID. For now, use usernames.
 	gameID := fmt.Sprintf("%s-vs-%s", user1.Name, user2.Name)
@@ -61,6 +63,7 @@ func (m *Matchmaker) startGame(user1, user2 *user.User) {
 	// Store the game in our hub (important for reconnecting, spectating, etc.)
 	m.mu.Lock()
 	m.games[gameID] = newGame
+	fmt.Printf("Game '%s' is now playing!\n", gameID)
 	m.mu.Unlock()
 
 	fmt.Printf("Game %s started.\n", gameID)
@@ -71,6 +74,7 @@ func (m *Matchmaker) startGame(user1, user2 *user.User) {
 		users: []*user.User{user1, user2},
 	}
 
+	fmt.Printf("Game session '%s' is now playing!\n", session)
 	// Run the game loop
 	session.Run()
 
@@ -90,60 +94,79 @@ type Session struct {
 // Run is the main game loop for a session.
 func (s *Session) Run() {
 	// Notify users that the game has started
-	s.broadcast("Game starting! You are '%s'. You are '%s'.\n", s.users[0].Name, s.users[1].Name)
-	s.broadcast("It's %s's turn (x).\n", s.users[0].Name)
-	s.broadcast(s.Game.PrintBoard() + "\n")
+	// Send personalized messages
+	s.users[0].Conn.Write([]byte(fmt.Sprintf("Game starting! You are '%s' (x).\n", s.users[0].Name)))
+	s.users[1].Conn.Write([]byte(fmt.Sprintf("Game starting! You are '%s' (o).\n", s.users[1].Name)))
 
-	turn := 0 // 0 for user1, 1 for user2
+	turn := 0      // 0 for user1, 1 for user2
+	movesMade := 0 // A separate counter for total moves
 
+	// Main game loop
 	for s.Game.Status == "playing" {
-		currentUser := s.users[turn]
+		// Broadcast the current board state before each turn
+		s.broadcast("\n" + s.Game.PrintBoard() + "\n")
+
+		currentPlayer := s.users[turn]
+		otherPlayer := s.users[(turn+1)%2]
 
 		// Tell the current user it's their turn
-		currentUser.Conn.Write([]byte("Your move (enter 0-8): \n"))
+		msg := fmt.Sprintf("It's your turn, %s. Enter move (0-8):\n", currentPlayer.Name)
+		currentPlayer.Conn.Write([]byte(msg))
+		otherPlayer.Conn.Write([]byte(fmt.Sprintf("Waiting for %s to move...\n", currentPlayer.Name)))
 
-		// Read the move from the current user
-		reader := bufio.NewReader(currentUser.Conn)
+		// Read and process the move
+		reader := bufio.NewReader(currentPlayer.Conn)
 		moveStr, err := reader.ReadString('\n')
 		if err != nil {
-			// Handle user disconnect during game
-			s.broadcast("user %s disconnected. Game over.\n", currentUser.Name)
+			s.broadcast("Player %s disconnected. Game over.\n", currentPlayer.Name)
+			s.Game.Status = "finished"
 			return
 		}
-		// ... (Add logic to parse moveStr to int, validate it, and apply it to the game board) ...
-		//parse moveStr
-		moveStr = strings.TrimSpace(moveStr)
 
-		move, _ := strconv.Atoi(moveStr)
+		// 1. Validate input format (is it a number?)
+		pos, err := strconv.Atoi(strings.TrimSpace(moveStr))
+		if err != nil {
+			currentPlayer.Conn.Write([]byte("Invalid input. Please enter a number between 0 and 8.\n"))
+			continue // Ask the same player for input again
+		}
 
-		if move > 8 || move < 0 {
-			fmt.Printf("Invalid move: %d.\n", move)
-		} else {
-			if turn%2 == 0 {
-				s.Game.Board[move] = "x"
-			} else {
-				s.Game.Board[move] = "o"
+		// 2. Validate move logic (using your game method)
+		err = s.Game.MakeMove(turn, pos)
+		if err != nil {
+			errorMsg := fmt.Sprintf("Invalid move: %v. Please try again.\n", err)
+			currentPlayer.Conn.Write([]byte(errorMsg))
+			continue // Ask the same player for input again
+		}
+		movesMade++
+
+		// 3. Check for a winner
+		if movesMade >= 5 { // No winner is possible before 5 moves
+			winnerSymbol := s.Game.CheckWinner()
+			if winnerSymbol != "" {
+				s.Game.Status = "finished"
+				s.broadcast("\n" + s.Game.PrintBoard() + "\n") // Show final board
+				s.broadcast("Game Over!\n")
+
+				winner := s.users[turn] // The current player must be the winner
+				loser := s.users[(turn+1)%2]
+
+				winner.Conn.Write([]byte(fmt.Sprintf("Congratulations %s, you won!\n", winner.Name)))
+				loser.Conn.Write([]byte(fmt.Sprintf("Sorry %s, you lost.\n", loser.Name)))
+				break // Exit the game loop
 			}
 		}
-		// ... (Check for a winner after the move) ...
-		// ... (Announce winner or draw) ...
-		if turn > 4 {
-			switch s.Game.CheckWinner() {
-			case "x":
-				s.broadcast("Game end! You are the Winner: %s !" + s.users[0].Name + "\n")
-			case "o":
-				s.broadcast("Game end! You are the Winner: %s !" + s.users[1].Name + "\n")
-			}
+
+		// 4. Check for a draw
+		if movesMade == 9 {
+			s.Game.Status = "finished"
+			s.broadcast("\n" + s.Game.PrintBoard() + "\n") // Show final board
+			s.broadcast("Game Over! It's a draw.\n")
+			break // Exit the game loop
 		}
-		if turn == 8 && s.Game.CheckWinner() == "" {
-			s.broadcast("Game end! Draw !" + "\n")
-		}
-		// ... (Broadcast the updated board to both users) ...
-		s.broadcast(s.Game.PrintBoard() + "\n")
+
 		// Switch turns
-		turn++
+		turn = (turn + 1) % 2
 	}
-
 }
 
 // broadcast sends a message to both users in the game.

@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"gamehub/internal/game" // <-- IMPORTANT: Change this to your actual module path
+	"gamehub/internal/game"
 )
 
 func main() {

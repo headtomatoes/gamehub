@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package tic_tac_toe;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "gamehub/api/proto";
+
+// Represents a cell on the board
+enum Cell {
+  EMPTY = 0;
+  X = 1;
+  O = 2;
+}
+
+// Represents the current status of the game
+enum GameStatus {
+  WAITING = 0;
+  PLAYING = 1;
+  X_WIN = 2;
+  O_WIN = 3;
+  DRAW = 4;
+}
+
+
+// Represents the game state
+message GameState {
+  repeated Cell board = 1;     // 9 entries for 3x3 board
+  Cell current_player = 2;     // whose turn it is
+  GameStatus status = 3;       // current game status
+}
+
+message JoinRequest {
+  google.protobuf.Timestamp created_at = 1;     // when
+  string player_name = 2;                       // who
+}
